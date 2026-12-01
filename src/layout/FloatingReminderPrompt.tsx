@@ -92,7 +92,7 @@ export default function FloatingReminderPrompt() {
       // All permissions granted.
       setStep("exact");
       setShowPrompt(false);
-      setMessage("All reminder permissions are enabled.");
+      setMessage("");
 
       await syncLoanWidget();
 

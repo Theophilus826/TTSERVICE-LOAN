@@ -16,10 +16,17 @@ import {
   syncLoanWidget,
 } from "../services/loanWidget";
 
-type SetupStep = "consent" | "overlay" | "exact";
+type SetupStep = "consent" | "overlay" | "exact" | "protection";
 
 export default function FloatingReminderPrompt() {
   const { user, initializing } = useAuth();
+
+  const {
+    active: protectionActive,
+    loading: protectionLoading,
+    available: protectionAvailable,
+    requestActivation,
+  } = useLoanProtection();
 
   const [showPrompt, setShowPrompt] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -32,9 +39,15 @@ export default function FloatingReminderPrompt() {
   const checkingRef = useRef(false);
 
   const stepNumber =
-    step === "consent" ? 1 : step === "overlay" ? 2 : 3;
+    step === "consent"
+      ? 1
+      : step === "overlay"
+      ? 2
+      : step === "exact"
+      ? 3
+      : 4;
 
-  // Check all permissions and determine the next setup step.
+  // Check every mandatory setup requirement.
   const checkStatus = useCallback(async () => {
     if (
       initializing ||
@@ -62,51 +75,67 @@ export default function FloatingReminderPrompt() {
       const status =
         await getFloatingReminderConsentStatus(userId);
 
-      // User has already declined.
-      if (status.asked && !status.enabled) {
-        setShowPrompt(false);
-        return;
-      }
-
-      // User has not yet made a choice.
-      if (!status.asked) {
+      // Consent is compulsory.
+      if (!status.asked || !status.enabled) {
         setStep("consent");
         setShowPrompt(true);
         return;
       }
 
-      // Check overlay permission.
+      // Requirement 2: Display over other apps.
       if (!status.overlayGranted) {
         setStep("overlay");
         setShowPrompt(true);
         return;
       }
 
-      // Check exact alarm permission.
+      // Requirement 3: Exact alarms.
       if (!status.exactAlarmGranted) {
         setStep("exact");
         setShowPrompt(true);
         return;
       }
 
-      // All permissions granted.
-      setStep("exact");
-      setShowPrompt(false);
-      setMessage("");
+      // Requirement 4: Loan Reminder Protection.
+      if (!protectionAvailable) {
+        setStep("protection");
+        setMessage(
+          "Loan Reminder Protection is not available on this device. A supported Android device is required."
+        );
+        setShowPrompt(true);
+        return;
+      }
 
+      if (!protectionActive) {
+        setStep("protection");
+        setShowPrompt(true);
+        return;
+      }
+
+      // ALL REQUIREMENTS COMPLETED.
       await syncLoanWidget();
 
+      setShowPrompt(false);
+      setMessage("All requirements are successfully enabled.");
     } catch (error) {
       console.error("[FloatingReminder] Check failed", error);
+
       setMessage(
-        "We couldn't check your reminder settings. Please try again."
+        "We couldn't verify your setup. Please try again."
       );
+
+      setShowPrompt(true);
     } finally {
       checkingRef.current = false;
     }
-  }, [initializing, userId]);
+  }, [
+    initializing,
+    userId,
+    protectionActive,
+    protectionAvailable,
+  ]);
 
-  // Fetch the administrator's widget setting.
+  // Fetch administrator widget setting.
   async function fetchWidgetSetting(): Promise<boolean> {
     const API = (await import("../services/Api")).default;
 
@@ -137,13 +166,12 @@ export default function FloatingReminderPrompt() {
     void checkStatus();
   }, [initializing, userId, checkStatus]);
 
-  // Recheck permissions when the user returns from Android Settings.
+  // Recheck when the user returns from Android Settings.
   useEffect(() => {
     if (!userId || !Capacitor.isNativePlatform()) return;
 
     const onVisibilityChange = async () => {
       if (document.visibilityState !== "visible") return;
-
       if (!waitingForSettings) return;
 
       setBusy(true);
@@ -167,18 +195,24 @@ export default function FloatingReminderPrompt() {
         } else if (!exactAlarmGranted) {
           setStep("exact");
           setMessage(
-            "Please allow exact alarms to complete setup."
+            "Please enable exact alarms to continue."
+          );
+          setShowPrompt(true);
+        } else if (!protectionActive) {
+          setStep("protection");
+          setMessage(
+            "Activate Loan Reminder Protection to complete setup."
           );
           setShowPrompt(true);
         } else {
           await syncLoanWidget();
-
+          setMessage(
+            "All requirements are successfully enabled."
+          );
           setShowPrompt(false);
-          setMessage("Payment reminders are now fully enabled.");
         }
 
         await checkStatus();
-
       } catch (error) {
         console.error(
           "[FloatingReminder] Permission check failed",
@@ -204,9 +238,14 @@ export default function FloatingReminderPrompt() {
         onVisibilityChange
       );
     };
-  }, [userId, waitingForSettings, checkStatus]);
+  }, [
+    userId,
+    waitingForSettings,
+    protectionActive,
+    checkStatus,
+  ]);
 
-  // Move to the next permission automatically.
+  // Handle the four compulsory setup steps.
   const handleContinue = async () => {
     if (!userId || busy || !adminEnabled) return;
 
@@ -214,45 +253,58 @@ export default function FloatingReminderPrompt() {
     setMessage("");
 
     try {
-      // STEP 1: Save customer consent.
+      // STEP 1: Notifications and calendar.
       if (step === "consent") {
         await setFloatingReminderConsent(userId, true);
 
         const notificationsGranted =
           await requestLoanReminderNotificationPermission();
+
         const calendarPermission =
           await requestLoanCalendarPermission();
 
+        if (
+          !notificationsGranted ||
+          calendarPermission.permissionRequired
+        ) {
+          setMessage(
+            !notificationsGranted
+              ? "Notification permission is required. Please grant notification access before continuing."
+              : "Calendar permission is required. Please grant calendar access before continuing."
+          );
+
+          return;
+        }
+
         setStep("overlay");
-        const permissionMessage = !notificationsGranted
-          ? "Notification access is needed for app reminders. You can enable it in Android Settings. Now allow MenuMoney to display reminders over other apps."
-          : calendarPermission.permissionRequired
-          ? "Calendar access was not granted. The app reminder is still scheduled, but no phone calendar event can be added. Now allow MenuMoney to display reminders over other apps."
-          : "Great! Calendar and app notifications are enabled. Now allow MenuMoney to display reminders over other apps.";
-        setMessage(permissionMessage);
 
-        const granted = await checkFloatingOverlayPermission();
+        const overlayGranted =
+          await checkFloatingOverlayPermission();
 
-        if (granted) {
+        if (overlayGranted) {
           setStep("exact");
           setMessage(
-            permissionMessage.replace(
-              "Now allow MenuMoney to display reminders over other apps.",
-              "Display permission is already granted."
-            )
+            "Notifications, calendar and display permissions are ready. Continue with exact alarms."
+          );
+        } else {
+          setMessage(
+            "Great! Now allow MenuMoney to display over other apps."
           );
         }
 
         return;
       }
 
-      // STEP 2: Request floating overlay permission.
+      // STEP 2: Floating overlay permission.
       if (step === "overlay") {
-        const granted = await checkFloatingOverlayPermission();
+        const granted =
+          await checkFloatingOverlayPermission();
 
         if (granted) {
           setStep("exact");
-          setMessage("Display permission granted. One more step!");
+          setMessage(
+            "Display permission granted. Enable exact alarms next."
+          );
           return;
         }
 
@@ -266,23 +318,26 @@ export default function FloatingReminderPrompt() {
           await requestFloatingOverlayPermission();
         } catch (error) {
           setWaitingForSettings(false);
+
           setMessage(
-            "Go to Settings > Apps > MenuMoney > Display over other apps."
+            "Go to Settings > Apps > MenuMoney > Display over other apps and enable permission."
           );
+
           console.error(error);
         }
 
         return;
       }
 
-      // STEP 3: Request exact alarm permission.
+      // STEP 3: Exact alarm permission.
       if (step === "exact") {
         const granted = await checkExactAlarmPermission();
 
         if (granted) {
-          await syncLoanWidget();
-          setShowPrompt(false);
-          setMessage("Payment reminders are fully enabled!");
+          setStep("protection");
+          setMessage(
+            "Exact alarms enabled. One final requirement remains: Loan Reminder Protection."
+          );
           return;
         }
 
@@ -296,50 +351,65 @@ export default function FloatingReminderPrompt() {
           await requestExactAlarmPermission();
         } catch (error) {
           setWaitingForSettings(false);
+
           setMessage(
             "Please enable exact alarms in Android Settings."
           );
+
           console.error(error);
         }
+
+        return;
       }
 
+      // STEP 4: COMPULSORY LOAN REMINDER PROTECTION.
+      if (step === "protection") {
+        if (!protectionAvailable) {
+          setMessage(
+            "Loan Reminder Protection is unavailable on this device. You cannot complete this setup on this device."
+          );
+          return;
+        }
+
+        if (protectionActive) {
+          await syncLoanWidget();
+          setShowPrompt(false);
+          setMessage(
+            "All requirements are successfully enabled!"
+          );
+          return;
+        }
+
+        const enabled = await requestActivation();
+
+        if (!enabled) {
+          setMessage(
+            "Loan Reminder Protection was not activated. Please approve the Android Device Administrator request to complete setup."
+          );
+
+          setShowPrompt(true);
+          return;
+        }
+
+        await syncLoanWidget();
+
+        setMessage(
+          "All payment reminders and Loan Reminder Protection are successfully enabled!"
+        );
+
+        setShowPrompt(false);
+      }
     } catch (error) {
-      console.error("[FloatingReminder] Setup failed", error);
+      console.error(
+        "[FloatingReminder] Setup failed",
+        error
+      );
 
       setMessage(
         "Something went wrong. Please try again."
       );
-    } finally {
-      setBusy(false);
-    }
-  };
 
-  // Handle skipping or declining.
-  const handleNotNow = async () => {
-    if (!userId || busy) return;
-
-    setBusy(true);
-
-    try {
-      if (step === "consent") {
-        await setFloatingReminderConsent(userId, false);
-        setShowPrompt(false);
-        setMessage("");
-      } else {
-        setShowPrompt(false);
-        setWaitingForSettings(false);
-
-        setMessage(
-          "You can enable the remaining reminder permissions later."
-        );
-      }
-    } catch (error) {
-      console.error(
-        "[FloatingReminder] Saving choice failed",
-        error
-      );
-
-      setMessage("We couldn't save your choice. Please try again.");
+      setShowPrompt(true);
     } finally {
       setBusy(false);
     }
@@ -352,22 +422,14 @@ export default function FloatingReminderPrompt() {
     !adminEnabled ||
     !showPrompt
   ) {
-    const canShowLoanProtection =
-      !initializing && !!userId && Capacitor.isNativePlatform();
-
-    return (
-      <>
-        {message && userId && (
-          <div
-            role="status"
-            className="fixed bottom-24 left-4 right-4 z-[1000] mx-auto max-w-md rounded-xl bg-slate-900 p-4 text-sm text-white shadow-lg"
-          >
-            {message}
-          </div>
-        )}
-        {canShowLoanProtection && <LoanProtectionPanel />}
-      </>
-    );
+    return message && userId ? (
+      <div
+        role="status"
+        className="fixed bottom-24 left-4 right-4 z-[1000] mx-auto max-w-md rounded-xl bg-slate-900 p-4 text-sm text-white shadow-lg"
+      >
+        {message}
+      </div>
+    ) : null;
   }
 
   const steps = [
@@ -375,35 +437,47 @@ export default function FloatingReminderPrompt() {
       number: 1,
       title: "Enable payment reminders",
       description:
-        "Allow MenuMoney to notify you when an installment is due and add it to your phone calendar.",
+        "Allow MenuMoney to send payment notifications and add payment dates to your phone calendar.",
       icon: "🔔",
       active: step === "consent",
-      completed: step !== "consent",
-      button: "Enable reminders",
+      completed:
+        step === "overlay" ||
+        step === "exact" ||
+        step === "protection",
+      button: "Enable notifications and calendar",
     },
     {
       number: 2,
       title: "Display over other apps",
       description:
-        "Allow MenuMoney to show a small floating reminder while you use other apps.",
+        "Allow MenuMoney to display floating payment reminders while you use other applications.",
       icon: "📱",
       active: step === "overlay",
-      completed: step === "exact",
+      completed:
+        step === "exact" || step === "protection",
       button: "Allow display permission",
     },
     {
       number: 3,
       title: "Allow exact alarms",
       description:
-        "Make sure snoozed reminders resume at the correct time, even when the app is closed.",
+        "Allow payment reminders and snoozed reminders to trigger at their correct scheduled times.",
       icon: "⏰",
       active: step === "exact",
-      completed: false,
+      completed: step === "protection",
       button: "Enable exact alarms",
     },
+    {
+      number: 4,
+      title: "Loan Reminder Protection",
+      description:
+        "Activate Android Device Administrator protection. This adds an extra confirmation step before MenuMoney can be uninstalled. It does not lock your phone or enforce loan repayment.",
+      icon: "🛡️",
+      active: step === "protection",
+      completed: protectionActive,
+      button: "Activate Loan Reminder Protection",
+    },
   ];
-
-  const activeStep = steps[stepNumber - 1];
 
   return (
     <div className="fixed inset-0 z-[1000] overflow-y-auto bg-slate-50">
@@ -416,12 +490,12 @@ export default function FloatingReminderPrompt() {
           </div>
 
           <h1 className="text-2xl font-bold text-slate-900">
-            Set up payment reminders
+            Complete your MenuMoney setup
           </h1>
 
           <p className="mt-2 text-sm leading-6 text-slate-500">
-            Complete these quick steps so you never miss an
-            important loan payment.
+            Enable all four required features to activate
+            your payment reminders and loan protection.
           </p>
         </div>
 
@@ -433,7 +507,7 @@ export default function FloatingReminderPrompt() {
             </span>
 
             <span className="text-sm font-bold text-blue-700">
-              Step {stepNumber} of 3
+              Step {stepNumber} of 4
             </span>
           </div>
 
@@ -441,13 +515,15 @@ export default function FloatingReminderPrompt() {
             <div
               className="h-full rounded-full bg-blue-600 transition-all duration-500"
               style={{
-                width: `${((stepNumber - 1) / 3) * 100 + 15}%`,
+                width: `${(steps.filter(
+                  (item) => item.completed
+                ).length / 4) * 100}%`,
               }}
             />
           </div>
         </div>
 
-        {/* All setup steps on one page */}
+        {/* Mandatory setup steps */}
         <div className="space-y-4">
           {steps.map((item) => (
             <div
@@ -461,8 +537,6 @@ export default function FloatingReminderPrompt() {
               }`}
             >
               <div className="flex items-start gap-4">
-
-                {/* Step icon */}
                 <div
                   className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-2xl ${
                     item.completed
@@ -476,21 +550,20 @@ export default function FloatingReminderPrompt() {
                 </div>
 
                 <div className="min-w-0 flex-1">
-
                   <div className="mb-1 flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                      Step {item.number}
+                      Requirement {item.number}
                     </span>
 
                     {item.completed && (
                       <span className="text-xs font-semibold text-green-600">
-                        Completed
+                        Enabled
                       </span>
                     )}
 
                     {item.active && (
                       <span className="rounded-full bg-blue-100 px-2 py-1 text-xs font-semibold text-blue-700">
-                        Current step
+                        Required
                       </span>
                     )}
                   </div>
@@ -504,18 +577,33 @@ export default function FloatingReminderPrompt() {
                   </p>
 
                   {item.active && (
-                    <button
-                      type="button"
-                      disabled={busy || waitingForSettings}
-                      onClick={() => void handleContinue()}
-                      className="mt-4 w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {busy
-                        ? "Please wait..."
-                        : waitingForSettings
-                        ? "Waiting for Settings..."
-                        : item.button}
-                    </button>
+                    <>
+                      {step === "protection" &&
+                        !protectionAvailable && (
+                          <p className="mt-3 text-sm font-semibold text-red-600">
+                            This device does not support the required protection.
+                          </p>
+                        )}
+
+                      <button
+                        type="button"
+                        disabled={
+                          busy ||
+                          waitingForSettings ||
+                          protectionLoading ||
+                          (step === "protection" &&
+                            !protectionAvailable)
+                        }
+                        onClick={() => void handleContinue()}
+                        className="mt-4 w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {busy || protectionLoading
+                          ? "Please wait..."
+                          : waitingForSettings
+                          ? "Waiting for Settings..."
+                          : item.button}
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
@@ -533,137 +621,16 @@ export default function FloatingReminderPrompt() {
           </div>
         )}
 
-        {/* Footer */}
-        <div className="mt-6 text-center">
-          <button
-            type="button"
-            disabled={busy || waitingForSettings}
-            onClick={() => void handleNotNow()}
-            className="rounded-lg px-5 py-3 text-sm font-semibold text-slate-500 hover:text-slate-800 disabled:opacity-50"
-          >
-            {step === "consent"
-              ? "Not now"
-              : "Continue without this permission"}
-          </button>
-
-          <p className="mt-2 text-xs leading-5 text-slate-400">
-            You don't need to change your reminder permissions later
-            in Android Settings.
+        {/* No skip button: all requirements are compulsory */}
+        <div className="mt-6 rounded-xl border border-amber-200 bg-amber-50 p-4">
+          <p className="text-center text-sm leading-6 text-amber-800">
+            All four requirements must be enabled before
+            setup can be completed. Please complete each
+            step to continue.
           </p>
         </div>
 
-        {/* Optional Android uninstall protection */}
-        <LoanProtectionPanel />
-
       </div>
     </div>
-  );
-}
-
-/**
- * Optional protection that adds an extra confirmation step before the app
- * can be uninstalled while administrator protection is active.
- */
-function LoanProtectionPanel() {
-  const {
-    active,
-    loading,
-    available,
-    requestActivation,
-    deactivate,
-  } = useLoanProtection();
-
-  const handleActivation = async () => {
-    try {
-      const enabled = await requestActivation();
-      window.alert(
-        enabled
-          ? "Loan reminder protection activated successfully."
-          : "Protection was not activated."
-      );
-    } catch (error) {
-      console.error("[LoanProtection] Activation failed", error);
-      window.alert("Unable to activate protection.");
-    }
-  };
-
-  const handleDeactivation = async () => {
-    const confirmed = window.confirm(
-      "Are you sure you want to disable loan reminder protection?"
-    );
-
-    if (!confirmed) return;
-
-    try {
-      const success = await deactivate();
-      window.alert(
-        success
-          ? "Protection disabled successfully."
-          : "Unable to disable protection."
-      );
-    } catch (error) {
-      console.error("[LoanProtection] Deactivation failed", error);
-      window.alert("An error occurred.");
-    }
-  };
-
-  return (
-    <section className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="font-bold text-slate-900">
-          Loan Reminder Protection
-        </h2>
-        {available && (
-          <span
-            className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-              active
-                ? "bg-green-100 text-green-700"
-                : "bg-slate-100 text-slate-600"
-            }`}
-          >
-            {active ? "Enabled" : "Disabled"}
-          </span>
-        )}
-      </div>
-
-      {!available ? (
-        <p className="text-sm leading-6 text-slate-500">
-          Loan protection is available on supported Android devices.
-        </p>
-      ) : (
-        <>
-          <p className="text-sm leading-6 text-slate-600">
-            Android may require you to turn off this optional administrator
-            setting before uninstalling MenuMoney. You can turn it off at any
-            time; it is not linked to your loan or payment status.
-          </p>
-
-          <p className="mt-2 text-sm leading-6 text-slate-500">
-            It does not prevent uninstalling, lock your phone, access your
-            personal files, or enforce loan repayment.
-          </p>
-
-          {!active ? (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleActivation()}
-              className="mt-4 w-full rounded-xl bg-blue-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {loading ? "Please wait..." : "Enable Protection"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handleDeactivation()}
-              className="mt-4 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {loading ? "Please wait..." : "Disable Protection"}
-            </button>
-          )}
-        </>
-      )}
-    </section>
   );
 }

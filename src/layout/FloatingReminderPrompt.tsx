@@ -116,7 +116,7 @@ export default function FloatingReminderPrompt() {
       await syncLoanWidget();
 
       setShowPrompt(false);
-      setMessage("All requirements are successfully enabled.");
+      setMessage("");
     } catch (error) {
       console.error("[FloatingReminder] Check failed", error);
 

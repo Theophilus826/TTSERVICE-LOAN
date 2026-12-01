@@ -39,6 +39,7 @@ export interface KycFlowContext {
   error: string | null;
 
   refreshFlow: () => Promise<void>;
+  completeKyc: () => void;
 }
 
 const KycFlowStateContext =
@@ -173,6 +174,16 @@ const KycFlowGuard: React.FC = () => {
     [],
   );
 
+  const completeKyc = useCallback(() => {
+    setKyc((previous) => ({
+      ...previous,
+      faceVerificationStatus: "verified",
+    }));
+    setError(null);
+    setLoading(false);
+    navigate("/loans", { replace: true });
+  }, [navigate]);
+
   /*
    * Load the entire KYC flow.
    */
@@ -203,7 +214,7 @@ const KycFlowGuard: React.FC = () => {
          */
         if (step === "complete") {
           navigate(
-            "/onboarding/loan",
+            "/loans",
             {
               replace: true,
             },
@@ -265,7 +276,7 @@ const KycFlowGuard: React.FC = () => {
 
         if (step === "complete") {
           navigate(
-            "/onboarding/loan",
+            "/loans",
             {
               replace: true,
             },
@@ -323,6 +334,7 @@ const KycFlowGuard: React.FC = () => {
         loading,
         error,
         refreshFlow,
+        completeKyc,
       }),
       [
         kyc,
@@ -331,6 +343,7 @@ const KycFlowGuard: React.FC = () => {
         loading,
         error,
         refreshFlow,
+        completeKyc,
       ],
     );
 
@@ -390,7 +403,7 @@ const KycFlowGuard: React.FC = () => {
   if (currentStep === "complete") {
     return (
       <Navigate
-        to="/onboarding/loan"
+        to="/loans"
         replace
       />
     );

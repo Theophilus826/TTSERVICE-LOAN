@@ -9,6 +9,8 @@ import {
   checkExactAlarmPermission,
   getFloatingReminderConsentStatus,
   requestExactAlarmPermission,
+  requestLoanCalendarPermission,
+  requestLoanReminderNotificationPermission,
   requestFloatingOverlayPermission,
   setFloatingReminderConsent,
   syncLoanWidget,
@@ -216,16 +218,29 @@ export default function FloatingReminderPrompt() {
       if (step === "consent") {
         await setFloatingReminderConsent(userId, true);
 
+        const notificationsGranted =
+          await requestLoanReminderNotificationPermission();
+        const calendarPermission =
+          await requestLoanCalendarPermission();
+
         setStep("overlay");
-        setMessage(
-          "Great! Now allow MenuMoney to display reminders over other apps."
-        );
+        const permissionMessage = !notificationsGranted
+          ? "Notification access is needed for app reminders. You can enable it in Android Settings. Now allow MenuMoney to display reminders over other apps."
+          : calendarPermission.permissionRequired
+          ? "Calendar access was not granted. The app reminder is still scheduled, but no phone calendar event can be added. Now allow MenuMoney to display reminders over other apps."
+          : "Great! Calendar and app notifications are enabled. Now allow MenuMoney to display reminders over other apps.";
+        setMessage(permissionMessage);
 
         const granted = await checkFloatingOverlayPermission();
 
         if (granted) {
           setStep("exact");
-          setMessage("Display permission already granted.");
+          setMessage(
+            permissionMessage.replace(
+              "Now allow MenuMoney to display reminders over other apps.",
+              "Display permission is already granted."
+            )
+          );
         }
 
         return;
@@ -360,7 +375,7 @@ export default function FloatingReminderPrompt() {
       number: 1,
       title: "Enable payment reminders",
       description:
-        "Allow MenuMoney to show helpful reminders when your loan installment is due.",
+        "Allow MenuMoney to notify you when an installment is due and add it to your phone calendar.",
       icon: "🔔",
       active: step === "consent",
       completed: step !== "consent",

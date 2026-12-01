@@ -462,12 +462,19 @@ export default function Dashboard() {
     document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("kyc-updated", handleKycUpdated);
 
+    const refreshInterval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadDashboard();
+      }
+    }, 60 * 60 * 1000);
+
     return () => {
       mountedRef.current = false;
 
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("kyc-updated", handleKycUpdated);
+      window.clearInterval(refreshInterval);
     };
   }, [loadDashboard]);
 
@@ -548,9 +555,12 @@ export default function Dashboard() {
   // Verified KYC automatically marks the bank step complete.
   const bankComplete = kycComplete;
 
-  // Prevent a stale backend BANK nextStep from blocking a verified user.
+  // Prevent stale backend KYC/BANK nextStep values from blocking a verified user.
   const effectiveNextStep: OnboardingStep | undefined =
-    kycComplete && status?.nextStep === "BANK" ? "LOAN" : status?.nextStep;
+    kycComplete &&
+    (status?.nextStep === "BANK" || status?.nextStep === "KYC")
+      ? "LOAN"
+      : status?.nextStep;
 
   const kycStepLabel = kycComplete
     ? "Verified"

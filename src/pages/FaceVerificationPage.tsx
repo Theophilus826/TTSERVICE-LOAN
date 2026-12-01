@@ -9,7 +9,7 @@ const FaceVerificationPage: React.FC = () => {
   const navigate = useNavigate();
 
   const handleFaceVerified = () => {
-    navigate("/onboarding/loan", {
+    navigate("/loans", {
       replace: true,
     });
   };

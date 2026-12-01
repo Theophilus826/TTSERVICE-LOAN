@@ -1,4 +1,5 @@
 import { Preferences } from "@capacitor/preferences";
+import { Capacitor } from "@capacitor/core";
 import API from "./Api";
 
 const INSTALLATION_KEY = "tts_loan_installation_id";
@@ -6,6 +7,7 @@ const INSTALLATION_KEY = "tts_loan_installation_id";
 interface HeartbeatPayload {
   installationId: string;
   appVersion: string;
+  platform: "android" | "ios";
 }
 
 interface HeartbeatResponse {
@@ -58,6 +60,7 @@ export async function sendAppHeartbeat(): Promise<void> {
   const payload: HeartbeatPayload = {
     installationId,
     appVersion: "unknown",
+    platform: Capacitor.getPlatform() === "ios" ? "ios" : "android",
   };
 
   try {

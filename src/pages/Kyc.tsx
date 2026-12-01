@@ -3,10 +3,6 @@ import React, {
 } from "react";
 
 import {
-  useNavigate,
-} from "react-router-dom";
-
-import {
   useKycFlow,
 } from "../component/KycFlowGuard";
 import kycApi from "../services/kycApi";
@@ -28,13 +24,12 @@ import IdentityStep from "../component/IdentityStep";
 import type { IdentityFormData } from "../component/IdentityStep";
 
 const Kyc: React.FC = () => {
-  const navigate = useNavigate();
-
   const {
     kyc,
     bankAccount,
     currentStep,
     refreshFlow,
+    completeKyc,
   } = useKycFlow();
 
   const [saving, setSaving] =
@@ -166,11 +161,10 @@ const Kyc: React.FC = () => {
    * Called after face verification.
    */
   const handleFaceComplete =
-    async () => {
+    () => {
       setError(null);
       setMessage(null);
-
-      await refreshFlow();
+      completeKyc();
     };
 
   /*

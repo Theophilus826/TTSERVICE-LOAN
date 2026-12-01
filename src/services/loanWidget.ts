@@ -89,11 +89,80 @@ interface LoanWidgetPlugin {
   }>;
 }
 
+interface LoanCalendarPlugin {
+  syncLoan(options: {
+    dueDate: string;
+    dueTime: string;
+    amount: string;
+    bankName: string;
+    message: string;
+    accountNumber: string;
+    hasCustomerData: boolean;
+    paymentDue: boolean;
+  }): Promise<{
+    synced: boolean;
+    permissionRequired: boolean;
+    message: string;
+  }>;
+
+  requestCalendarPermission(): Promise<{
+    synced: boolean;
+    permissionRequired: boolean;
+    message: string;
+  }>;
+
+  requestNotificationPermission(): Promise<{ granted: boolean }>;
+}
+
 const NativeLoanWidget =
   registerPlugin<LoanWidgetPlugin>("LoanWidget");
 
+const NativeLoanCalendar =
+  registerPlugin<LoanCalendarPlugin>("LoanCalendar");
+
 const isNative = (): boolean =>
   Capacitor.isNativePlatform();
+
+const getNativeDueDateTime = (
+  value?: string,
+): { dueDate: string; dueTime: string } | null => {
+  if (!value) return null;
+
+  const dayFirstDate = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+
+  if (dayFirstDate) {
+    return {
+      dueDate: `${dayFirstDate[3]}-${dayFirstDate[2]}-${dayFirstDate[1]}`,
+      dueTime: "09:00",
+    };
+  }
+
+  const parsedDate = new Date(value);
+
+  if (Number.isNaN(parsedDate.getTime())) return null;
+
+  const timeMatch = /[T ](\d{2}):(\d{2})/.exec(value);
+  const includesTime = Boolean(
+    timeMatch && (timeMatch[1] !== "00" || timeMatch[2] !== "00")
+  );
+  const sourceDate = /^(\d{4}-\d{2}-\d{2})/.exec(value);
+  const dateParts = sourceDate && !includesTime
+    ? sourceDate[1].split("-")
+    : [
+        String(parsedDate.getFullYear()),
+        String(parsedDate.getMonth() + 1).padStart(2, "0"),
+        String(parsedDate.getDate()).padStart(2, "0"),
+      ];
+
+  return {
+    dueDate: `${dateParts[0]}-${dateParts[1]}-${dateParts[2]}`,
+    dueTime: includesTime
+      ? `${String(parsedDate.getHours()).padStart(2, "0")}:${String(
+          parsedDate.getMinutes(),
+        ).padStart(2, "0")}`
+      : "09:00",
+  };
+};
 
 const formatMoney = (
   amount: number,
@@ -470,6 +539,16 @@ export async function syncLoanWidget(): Promise<void> {
       }
     }
 
+    const nativeDueDateTime = next
+      ? getNativeDueDateTime(next.date)
+      : null;
+
+    if (next && !nativeDueDateTime) {
+      throw new Error(
+        "The next loan installment does not have a valid due date."
+      );
+    }
+
     const result = await NativeLoanWidget.updateData({
       userId: currentUser._id,
       amount,
@@ -503,6 +582,25 @@ export async function syncLoanWidget(): Promise<void> {
       reminderPositionY: appearance.reminderPositionY,
     });
 
+    const calendarResult = await NativeLoanCalendar.syncLoan({
+      dueDate: nativeDueDateTime?.dueDate ?? "",
+      dueTime: nativeDueDateTime?.dueTime ?? "09:00",
+      amount,
+      bankName: account?.bankName ?? "",
+      message:
+        adminMessage?.trim() ||
+        "Check your next loan installment and repayment details.",
+      accountNumber: account?.accountNumber ?? "",
+      hasCustomerData: true,
+      paymentDue: Boolean(next),
+    });
+
+    if (calendarResult.permissionRequired) {
+      console.info(
+        "[LoanCalendar] Local reminder is scheduled; calendar access is needed to add the phone calendar event."
+      );
+    }
+
     console.log("[LoanWidget] Sync completed", {
       userId: currentUser._id,
       success: result.success,
@@ -510,6 +608,7 @@ export async function syncLoanWidget(): Promise<void> {
       floatingReminderEnabled:
         adminFloatingReminderEnabled,
       appearance,
+      calendarSynced: calendarResult.synced,
     });
 
   } catch (error) {
@@ -520,6 +619,24 @@ export async function syncLoanWidget(): Promise<void> {
 
     throw error;
   }
+}
+
+export async function requestLoanCalendarPermission(): Promise<{
+  permissionRequired: boolean;
+}> {
+  if (!isNative()) return { permissionRequired: false };
+
+  const result = await NativeLoanCalendar.requestCalendarPermission();
+  return { permissionRequired: result.permissionRequired };
+}
+
+export async function requestLoanReminderNotificationPermission(): Promise<boolean> {
+  if (!isNative()) return false;
+
+  const result =
+    await NativeLoanCalendar.requestNotificationPermission();
+
+  return result.granted;
 }
 
 /**

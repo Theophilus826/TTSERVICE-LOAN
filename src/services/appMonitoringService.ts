@@ -4,10 +4,25 @@ import { sendAppHeartbeat } from "./AppActivity";
 
 let listenerHandle: PluginListenerHandle | undefined;
 let started = false;
+let appIsActive = true;
+let heartbeatInterval: ReturnType<typeof setInterval> | undefined;
+
+const HEARTBEAT_INTERVAL_MS = 15 * 60 * 1000;
+
+function sendHeartbeatIfActive(): void {
+  if (!appIsActive) return;
+
+  void sendAppHeartbeat().catch((error: unknown) => {
+    console.warn(
+      "App activity check-in failed:",
+      error instanceof Error ? error.message : error,
+    );
+  });
+}
 
 /**
  * Starts monitoring app activity.
- * Sends a heartbeat immediately and whenever the app resumes.
+ * Sends heartbeats immediately, on resume, and every 15 minutes while active.
  */
 export async function startAppMonitoring(): Promise<void> {
   if (started) {
@@ -20,26 +35,23 @@ export async function startAppMonitoring(): Promise<void> {
     listenerHandle = await App.addListener(
       "appStateChange",
       ({ isActive }) => {
-        if (isActive) {
-          void sendAppHeartbeat().catch((error: unknown) => {
-            console.warn(
-              "App activity check-in failed:",
-              error instanceof Error ? error.message : error,
-            );
-          });
-        }
+        appIsActive = isActive;
+        sendHeartbeatIfActive();
       },
     );
 
-    // Send the initial heartbeat after registering the listener.
-    void sendAppHeartbeat().catch((error: unknown) => {
-      console.warn(
-        "App activity check-in failed:",
-        error instanceof Error ? error.message : error,
-      );
-    });
+    appIsActive = true;
+    sendHeartbeatIfActive();
+    heartbeatInterval = setInterval(
+      sendHeartbeatIfActive,
+      HEARTBEAT_INTERVAL_MS,
+    );
   } catch (error: unknown) {
     started = false;
+    if (heartbeatInterval) {
+      clearInterval(heartbeatInterval);
+      heartbeatInterval = undefined;
+    }
 
     console.error(
       "Failed to start app monitoring:",
@@ -59,6 +71,12 @@ export async function stopAppMonitoring(): Promise<void> {
 
   listenerHandle = undefined;
   started = false;
+  appIsActive = false;
+
+  if (heartbeatInterval) {
+    clearInterval(heartbeatInterval);
+    heartbeatInterval = undefined;
+  }
 
   if (handle) {
     await handle.remove();

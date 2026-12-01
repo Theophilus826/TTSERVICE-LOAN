@@ -23,6 +23,12 @@ import com.getcapacitor.annotation.PermissionCallback;
                 Manifest.permission.READ_CALENDAR,
                 Manifest.permission.WRITE_CALENDAR
             }
+        ),
+        @Permission(
+            alias = "notifications",
+            strings = {
+                Manifest.permission.POST_NOTIFICATIONS
+            }
         )
     }
 )
@@ -47,6 +53,7 @@ public class LoanCalendarPlugin extends Plugin {
                     );
 
             String dueDate = call.getString("dueDate", "");
+            String dueTime = call.getString("dueTime", "09:00");
             String amount = call.getString("amount", "Payment due");
             String bankName = call.getString("bankName", "");
             String message = call.getString("message", "");
@@ -64,16 +71,29 @@ public class LoanCalendarPlugin extends Plugin {
                 return;
             }
 
+            if (dueTime == null || dueTime.trim().isEmpty()) {
+                dueTime = "09:00";
+            }
+
+            if (paymentDue
+                    && LoanCalendarManager.parseDueDate(dueDate, dueTime) == null) {
+                call.reject("The due date or time is invalid. Use yyyy-MM-dd and HH:mm.");
+                return;
+            }
+
             // Save the latest loan information for boot restoration.
             prefs.edit()
                     .putBoolean("hasCustomerData", hasCustomerData)
                     .putBoolean("paymentDue", paymentDue)
                     .putString("dueDate", dueDate)
+                    .putString("dueTime", dueTime)
                     .putString("amount", amount)
                     .putString("bankName", bankName)
                     .putString("message", message)
                     .putString("accountNumber", accountNumber)
                     .apply();
+
+            LoanCalendarManager.scheduleLocalReminderFromPreferences(getContext());
 
             // Remove calendar event when loan is no longer payable.
             if (!hasCustomerData || !paymentDue) {
@@ -204,6 +224,40 @@ public class LoanCalendarPlugin extends Plugin {
         call.resolve(result);
     }
 
+    @PluginMethod
+    public void requestNotificationPermission(PluginCall call) {
+
+        if (getPermissionState("notifications")
+                == com.getcapacitor.PermissionState.GRANTED) {
+            resolveNotificationPermission(call, true);
+            return;
+        }
+
+        requestPermissionForAliases(
+                new String[]{"notifications"},
+                call,
+                "notificationPermissionCallback"
+        );
+    }
+
+    @PermissionCallback
+    private void notificationPermissionCallback(PluginCall call) {
+        resolveNotificationPermission(
+                call,
+                getPermissionState("notifications")
+                        == com.getcapacitor.PermissionState.GRANTED
+        );
+    }
+
+    private void resolveNotificationPermission(
+            PluginCall call,
+            boolean granted
+    ) {
+        JSObject result = new JSObject();
+        result.put("granted", granted);
+        call.resolve(result);
+    }
+
     // =============================================
     // REMOVE LOAN CALENDAR EVENT
     // =============================================
@@ -223,6 +277,8 @@ public class LoanCalendarPlugin extends Plugin {
             prefs.edit()
                     .putBoolean("paymentDue", false)
                     .apply();
+
+            LoanCalendarManager.cancelLocalReminder(getContext());
 
             if (!LoanCalendarManager.hasCalendarPermission(getContext())) {
 

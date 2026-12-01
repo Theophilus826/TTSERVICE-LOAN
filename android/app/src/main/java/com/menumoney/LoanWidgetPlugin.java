@@ -504,6 +504,7 @@ public class LoanWidgetPlugin extends Plugin {
 
         editor.remove("amount");
         editor.remove("dueDate");
+        editor.remove("dueTime");
         editor.remove("accountNumber");
         editor.remove("bankName");
         editor.remove("message");
@@ -522,6 +523,8 @@ public class LoanWidgetPlugin extends Plugin {
         editor.remove("nextInstallmentDueAt");
         editor.remove("lastLoanTransactionAt");
         editor.remove("lastReminderTransactionId");
+
+        LoanCalendarManager.cancelLocalReminder(context);
 
         boolean cleared = editor.commit();
 

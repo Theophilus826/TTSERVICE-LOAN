@@ -24,7 +24,9 @@ public class BootCompletedReceiver extends BroadcastReceiver {
         // ---------------------------------------------
 
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
+                && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                && !Intent.ACTION_TIME_CHANGED.equals(action)
+                && !Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
 
             Log.d(TAG, "Ignoring unrelated broadcast: " + action);
             return;
@@ -43,6 +45,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
 
         try {
             LoanReminderScheduler.scheduleNextWake(appContext);
+            LoanCalendarManager.scheduleLocalReminderFromPreferences(appContext);
 
             Intent restoreIntent = new Intent(
                     appContext,

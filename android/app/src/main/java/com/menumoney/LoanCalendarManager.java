@@ -2,9 +2,12 @@ package com.menumoney;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
@@ -26,6 +29,7 @@ public final class LoanCalendarManager {
     private static final String TAG = "LoanCalendarManager";
     private static final String PREFS = "menumoney_loan_widget";
     private static final String EVENT_URI = "menumoney://loan/next-payment";
+    private static final int LOAN_REMINDER_REQUEST_CODE = 7318;
 
     public static final int REQUEST_CALENDAR_PERMISSION = 7317;
 
@@ -75,6 +79,8 @@ public final class LoanCalendarManager {
 
     public static void syncFromPreferences(Context context) {
 
+        scheduleLocalReminderFromPreferences(context);
+
         if (!hasCalendarPermission(context)) {
             Log.w(TAG, "Calendar permission has not been granted.");
             return;
@@ -104,7 +110,8 @@ public final class LoanCalendarManager {
 
             String dueDate = prefs.getString("dueDate", "");
 
-            Calendar dueCalendar = parseDueDate(dueDate);
+            String dueTime = prefs.getString("dueTime", "09:00");
+            Calendar dueCalendar = parseDueDate(dueDate, dueTime);
 
             if (dueCalendar == null) {
                 Log.e(TAG, "Invalid loan due date: " + dueDate);
@@ -161,6 +168,107 @@ public final class LoanCalendarManager {
         }
     }
 
+    public static void scheduleLocalReminderFromPreferences(Context context) {
+
+        android.content.SharedPreferences prefs =
+                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+
+        boolean hasCustomerData = prefs.getBoolean("hasCustomerData", false);
+        boolean paymentDue = prefs.getBoolean("paymentDue", false);
+
+        if (!hasCustomerData || !paymentDue) {
+            cancelLocalReminder(context);
+            return;
+        }
+
+        String dueDate = prefs.getString("dueDate", "");
+        String dueTime = prefs.getString("dueTime", "09:00");
+        Calendar dueCalendar = parseDueDate(dueDate, dueTime);
+
+        if (dueCalendar == null) {
+            cancelLocalReminder(context);
+            Log.e(TAG, "Cannot schedule reminder for invalid date/time.");
+            return;
+        }
+
+        AlarmManager alarmManager =
+                (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+
+        if (alarmManager == null) {
+            Log.e(TAG, "Alarm service is unavailable.");
+            return;
+        }
+
+        Intent intent = new Intent(context, LoanDueReminderReceiver.class);
+        intent.setAction(LoanDueReminderReceiver.ACTION_SHOW_REMINDER);
+        intent.putExtra(
+                LoanDueReminderReceiver.EXTRA_DUE_AT,
+                dueCalendar.getTimeInMillis()
+        );
+
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                context,
+                LOAN_REMINDER_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        long dueAt = dueCalendar.getTimeInMillis();
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && !alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        dueAt,
+                        pendingIntent
+                );
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        dueAt,
+                        pendingIntent
+                );
+            } else {
+                alarmManager.setExact(
+                        AlarmManager.RTC_WAKEUP,
+                        dueAt,
+                        pendingIntent
+                );
+            }
+
+            Log.d(TAG, "Offline loan reminder scheduled for " + dueAt);
+        } catch (SecurityException e) {
+            Log.e(TAG, "Exact reminder alarm could not be scheduled.", e);
+            alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    dueAt,
+                    pendingIntent
+            );
+        }
+    }
+
+    public static void cancelLocalReminder(Context context) {
+
+        AlarmManager alarmManager =
+                (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+
+        Intent intent = new Intent(context, LoanDueReminderReceiver.class);
+        intent.setAction(LoanDueReminderReceiver.ACTION_SHOW_REMINDER);
+
+        PendingIntent pendingIntent = PendingIntent.getBroadcast(
+                context,
+                LOAN_REMINDER_REQUEST_CODE,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        if (alarmManager != null) {
+            alarmManager.cancel(pendingIntent);
+        }
+        pendingIntent.cancel();
+    }
+
     // ================================================
     // CREATE OR UPDATE CALENDAR EVENT
     // ================================================
@@ -176,8 +284,11 @@ public final class LoanCalendarManager {
 
         Calendar eventStart = (Calendar) dueCalendar.clone();
 
-        eventStart.set(Calendar.HOUR_OF_DAY, 9);
-        eventStart.set(Calendar.MINUTE, 0);
+        eventStart.set(
+                Calendar.HOUR_OF_DAY,
+                dueCalendar.get(Calendar.HOUR_OF_DAY)
+        );
+        eventStart.set(Calendar.MINUTE, dueCalendar.get(Calendar.MINUTE));
         eventStart.set(Calendar.SECOND, 0);
         eventStart.set(Calendar.MILLISECOND, 0);
 
@@ -648,6 +759,8 @@ public final class LoanCalendarManager {
 
     public static void removeLoanEvent(Context context) {
 
+        cancelLocalReminder(context);
+
         if (!hasCalendarPermission(context)) {
             Log.w(TAG, "Cannot remove event without calendar permission.");
             return;
@@ -681,9 +794,22 @@ public final class LoanCalendarManager {
     // DATE PARSING
     // ================================================
 
-    private static Calendar parseDueDate(String value) {
+    public static Calendar parseDueDate(String value, String dueTime) {
 
         if (value == null || value.trim().isEmpty()) {
+            return null;
+        }
+
+        String normalizedTime = dueTime == null || dueTime.trim().isEmpty()
+                ? "09:00"
+                : dueTime.trim();
+
+        SimpleDateFormat timeFormat = new SimpleDateFormat("HH:mm", Locale.US);
+        timeFormat.setLenient(false);
+        ParsePosition timePosition = new ParsePosition(0);
+        Date time = timeFormat.parse(normalizedTime, timePosition);
+
+        if (time == null || timePosition.getIndex() != normalizedTime.length()) {
             return null;
         }
 
@@ -713,6 +839,18 @@ public final class LoanCalendarManager {
 
                 Calendar calendar = Calendar.getInstance();
                 calendar.setTime(date);
+                Calendar parsedTime = Calendar.getInstance();
+                parsedTime.setTime(time);
+                calendar.set(
+                        Calendar.HOUR_OF_DAY,
+                        parsedTime.get(Calendar.HOUR_OF_DAY)
+                );
+                calendar.set(
+                        Calendar.MINUTE,
+                        parsedTime.get(Calendar.MINUTE)
+                );
+                calendar.set(Calendar.SECOND, 0);
+                calendar.set(Calendar.MILLISECOND, 0);
 
                 return calendar;
             }

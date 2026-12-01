@@ -119,9 +119,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
             </intent-filter>
 
         </receiver>
+
+        <receiver
+            android:name=".LoanDueReminderReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
 
         <receiver

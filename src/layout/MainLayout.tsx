@@ -1,14 +1,31 @@
 
 import { useEffect } from "react";
 import { Outlet } from "react-router-dom";
+import { Capacitor } from "@capacitor/core";
 
 import CustomerBottomNav from "../dashboard/ButtomNarve";
 import FloatingReminderPrompt from "./FloatingReminderPrompt";
 import { initializeNativePushNotifications } from "../services/NativePushNotifications";
+import {
+  startAppMonitoring,
+  stopAppMonitoring,
+} from "../services/appMonitoringService";
 
 export default function MainLayout() {
   useEffect(() => {
     void initializeNativePushNotifications();
+
+    if (!Capacitor.isNativePlatform()) return;
+
+    void startAppMonitoring().catch((error: unknown) => {
+      console.error("Could not start app activity monitoring:", error);
+    });
+
+    return () => {
+      void stopAppMonitoring().catch((error: unknown) => {
+        console.error("Could not stop app activity monitoring:", error);
+      });
+    };
   }, []);
 
   return (

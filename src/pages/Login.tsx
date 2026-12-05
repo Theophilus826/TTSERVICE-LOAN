@@ -9,8 +9,20 @@ import { toast } from "react-toastify";
 import { useAuth } from "../context/AuthContext";
 import authApi from "../services/AuthService";
 
+const LAST_LOGIN_IDENTIFIER_KEY = "lastLoginIdentifier";
+
+const getInitialIdentifier = (): string => {
+  const rememberedIdentifier = localStorage.getItem(LAST_LOGIN_IDENTIFIER_KEY);
+  if (rememberedIdentifier?.trim()) {
+    return rememberedIdentifier.trim();
+  }
+
+  const storedUser = authApi.getUser();
+  return storedUser?.email?.trim() || storedUser?.phone?.trim() || "";
+};
+
 export default function Login() {
-  const [identifier, setIdentifier] = useState("");
+  const [identifier, setIdentifier] = useState(getInitialIdentifier);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -181,6 +193,8 @@ export default function Login() {
     if (!authenticatedUser || !authApi.getToken()) {
       throw new Error("PIN authentication did not create a valid session.");
     }
+
+    localStorage.setItem(LAST_LOGIN_IDENTIFIER_KEY, cleanIdentifier);
 
     toast.success("Login successful.");
 

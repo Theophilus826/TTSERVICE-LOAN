@@ -22,6 +22,7 @@ import {
   Bell,
   ChevronDown,
   ShieldCheck,
+  MessageSquare,
 } from "lucide-react";
 
 import { useAuth } from "../context/AuthContext";
@@ -72,6 +73,12 @@ const navigation: readonly NavigationItem[] = [
     path: "/admin/users",
     icon: Users,
     permission: "users:view",
+  },
+  {
+    name: "Messages",
+    path: "/admin/chat",
+    icon: MessageSquare,
+    permission: "chat:manage",
   },
   {
     name: "Loan Applications",
@@ -231,6 +238,7 @@ function getPageTitle(pathname: string): string {
     "/admin/repayments": "Repayments",
     "/admin/settings": "Settings",
     "/admin/notifications": "Notifications",
+    "/admin/chat": "Customer Messages",
     "/admin/app-activity": "App ",
   };
 

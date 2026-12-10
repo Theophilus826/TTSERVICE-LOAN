@@ -96,6 +96,7 @@ import AdminRepaymentsPage from "../admin/AdminRepaymentsPage";
 import AdminNotifications from "../admin/AdminNotifications";
 import AppActivityDashboard from "../admin/AppActivityDashboard";
 import FloatingRemindersPage from "../admin/FloatingRemindersPage";
+import AdminChat from "../admin/AdminChat";
 /* =========================================================
 ROLE CONFIGURATION
 ========================================================= */
@@ -321,6 +322,7 @@ PUBLIC ROUTES
         ============================================= */}
 
               <Route path="users" element={<AdminUsers />} />
+              <Route path="chat" element={<AdminChat />} />
 
               {/* =============================================
             LOANS

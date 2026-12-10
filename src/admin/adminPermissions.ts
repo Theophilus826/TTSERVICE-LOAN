@@ -19,6 +19,7 @@ export type AdminPermission =
   | "risk:view"
   | "risk:manage"
   | "audit:view"
+  | "chat:manage"
   | "kyc:view"
   | "kyc:manage"
   | "settings:view";
@@ -63,6 +64,8 @@ const permissions: Record<
 
     "audit:view",
 
+    "chat:manage",
+
     "kyc:view",
     "kyc:manage",
 
@@ -94,6 +97,8 @@ const permissions: Record<
     "risk:manage",
 
     "audit:view",
+
+    "chat:manage",
 
     "kyc:view",
     "kyc:manage",
@@ -160,6 +165,8 @@ const permissions: Record<
     "dashboard:view",
 
     "users:view",
+
+    "chat:manage",
 
     "kyc:view",
   ],

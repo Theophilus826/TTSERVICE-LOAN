@@ -26,6 +26,7 @@ import android.view.WindowManager;
 import android.widget.TextView;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.Toast;
 
 public class FloatingReminderService extends Service {
 
@@ -641,6 +642,34 @@ public class FloatingReminderService extends Service {
         floatingContainer.setBackground(background);
 
         // =================================================
+        // REFRESH BUTTON
+        // =================================================
+
+        Button refreshButton = new Button(this);
+
+        refreshButton.setText("REFRESH REPAYMENT");
+
+        refreshButton.setAllCaps(true);
+
+        refreshButton.setBackgroundTintList(
+                ColorStateList.valueOf(Color.WHITE)
+        );
+
+        refreshButton.setTextColor(
+                Color.rgb(23, 59, 104)
+        );
+
+        refreshButton.setOnClickListener(v -> requestRepaymentRefresh());
+
+        floatingContainer.addView(
+                refreshButton,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+        );
+
+        // =================================================
         // ADD MAIN TEXT
         // =================================================
 
@@ -917,6 +946,36 @@ public class FloatingReminderService extends Service {
             removeReminder();
 
             stopSelf();
+        }
+    }
+
+    private void requestRepaymentRefresh() {
+
+        Intent intent = new Intent(
+                this,
+                MainActivity.class
+        );
+
+        intent.putExtra(
+                LoanWidgetPlugin.ACTION_REFRESH_REPAYMENT,
+                true
+        );
+
+        intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                        | Intent.FLAG_ACTIVITY_SINGLE_TOP
+        );
+
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not open the app to refresh repayment data.", e);
+            Toast.makeText(
+                    this,
+                    "Could not open MenuMoney to refresh repayment data.",
+                    Toast.LENGTH_LONG
+            ).show();
         }
     }
 

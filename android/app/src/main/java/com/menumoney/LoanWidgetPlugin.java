@@ -19,6 +19,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.UUID;
 
 @CapacitorPlugin(name = "LoanWidget")
 public class LoanWidgetPlugin extends Plugin {
@@ -29,6 +30,12 @@ public class LoanWidgetPlugin extends Plugin {
 
     private static final String CONSENT_PREFS =
             "menumoney_floating_consent";
+
+    private static final String PREF_SNOOZE_COUNT =
+            "reminderSnoozeCount";
+
+    public static final String ACTION_REFRESH_REPAYMENT =
+            "com.menumoney.REFRESH_REPAYMENT";
 
     // =========================================================
     // UPDATE LOAN AND FLOATING REMINDER DATA
@@ -488,6 +495,220 @@ public class LoanWidgetPlugin extends Plugin {
     // =========================================================
 
     @PluginMethod
+    public void getReminderDeviceId(PluginCall call) {
+
+        SharedPreferences prefs = getContext().getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE
+        );
+
+        String deviceId = prefs.getString("reminderDeviceId", "");
+
+        if (deviceId.isEmpty()) {
+            deviceId = UUID.randomUUID().toString();
+
+            boolean saved = prefs.edit()
+                    .putString("reminderDeviceId", deviceId)
+                    .commit();
+
+            if (!saved) {
+                call.reject("Could not save the reminder device ID.");
+                return;
+            }
+        }
+
+        call.resolve(
+                new JSObject().put("deviceId", deviceId)
+        );
+    }
+
+    @PluginMethod
+    public void consumeRepaymentRefreshRequest(PluginCall call) {
+
+        Intent intent = getActivity().getIntent();
+        boolean refreshRequested = intent != null
+                && intent.getBooleanExtra(
+                        ACTION_REFRESH_REPAYMENT,
+                        false
+                );
+
+        if (refreshRequested) {
+            intent.removeExtra(ACTION_REFRESH_REPAYMENT);
+            getActivity().setIntent(intent);
+        }
+
+        SharedPreferences prefs = getContext().getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE
+        );
+
+        String userId = prefs.getString("activeUserId", "");
+        SharedPreferences consentPrefs = getContext().getSharedPreferences(
+                CONSENT_PREFS,
+                Context.MODE_PRIVATE
+        );
+        boolean pending = refreshRequested
+                && !userId.isEmpty()
+                && consentPrefs.getBoolean("enabled_" + userId, false);
+
+        JSObject result = new JSObject();
+        result.put("pending", pending);
+        result.put("userId", userId);
+
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void updateRepaymentData(PluginCall call) {
+
+        Context context = getContext();
+
+        SharedPreferences prefs = context.getSharedPreferences(
+                PREFS,
+                Context.MODE_PRIVATE
+        );
+
+        String userId = prefs.getString("activeUserId", "");
+
+        if (userId.isEmpty()) {
+            call.reject("No saved repayment account is available.");
+            return;
+        }
+
+        SharedPreferences consentPrefs = context.getSharedPreferences(
+                CONSENT_PREFS,
+                Context.MODE_PRIVATE
+        );
+
+        if (!consentPrefs.getBoolean("enabled_" + userId, false)) {
+            call.reject("Floating repayment reminder consent is disabled.");
+            return;
+        }
+
+        JSArray ids = call.getArray("unpaidInstallmentIds");
+
+        if (ids == null) {
+            call.reject("Unpaid installment IDs are required.");
+            return;
+        }
+
+        Set<String> unpaidIds = new HashSet<>();
+
+        for (int i = 0; i < ids.length(); i++) {
+            String id = ids.optString(i, "");
+
+            if (id != null && !id.trim().isEmpty()) {
+                unpaidIds.add(id.trim());
+            }
+        }
+
+        boolean paymentDue = Boolean.TRUE.equals(
+                call.getBoolean("paymentDue", false)
+        );
+
+        String nextInstallmentId = call.getString(
+                "nextInstallmentId",
+                ""
+        );
+
+        long nextInstallmentDueAt = call.getLong(
+                "nextInstallmentDueAt",
+                0L
+        );
+
+        if (paymentDue != !unpaidIds.isEmpty()
+                || (paymentDue
+                && (nextInstallmentId.trim().isEmpty()
+                || nextInstallmentDueAt <= 0L))) {
+            call.reject("Refreshed repayment data is inconsistent.");
+            return;
+        }
+
+        boolean previouslyDue = prefs.getBoolean(
+                "paymentDue",
+                false
+        );
+
+        boolean anchorChanged =
+                !nextInstallmentId.equals(
+                        prefs.getString("nextReminderInstallmentId", "")
+                )
+                        || nextInstallmentDueAt != prefs.getLong(
+                                "nextInstallmentDueAt",
+                                0L
+                        );
+
+        long nextReminderAt = prefs.getLong("nextReminderAt", 0L);
+        long snoozeUntil = prefs.getLong("reminderSnoozeUntil", 0L);
+        boolean currentlyShown = prefs.getBoolean(
+                "reminderCurrentlyShown",
+                false
+        );
+
+        boolean resetSnoozeCount = false;
+
+        if (!paymentDue) {
+            nextReminderAt = 0L;
+            snoozeUntil = 0L;
+            currentlyShown = false;
+            resetSnoozeCount = true;
+        } else if (!previouslyDue || anchorChanged) {
+            nextReminderAt = nextInstallmentDueAt > 0L
+                    ? nextInstallmentDueAt
+                    : System.currentTimeMillis();
+            snoozeUntil = 0L;
+            currentlyShown = false;
+            resetSnoozeCount = true;
+        }
+
+        SharedPreferences.Editor editor = prefs.edit()
+                .putString(
+                        "amount",
+                        call.getString("amount", "No payment due")
+                )
+                .putString(
+                        "dueDate",
+                        call.getString("dueDate", "—")
+                )
+                .putBoolean("paymentDue", paymentDue)
+                .putBoolean("hasCustomerData", true)
+                .putStringSet("unpaidInstallmentIds", unpaidIds)
+                .putString(
+                        "nextReminderInstallmentId",
+                        paymentDue ? nextInstallmentId : ""
+                )
+                .putLong(
+                        "nextInstallmentDueAt",
+                        paymentDue ? nextInstallmentDueAt : 0L
+                )
+                .putLong("nextReminderAt", nextReminderAt)
+                .putLong("reminderSnoozeUntil", snoozeUntil)
+                .putBoolean("reminderCurrentlyShown", currentlyShown);
+
+        if (resetSnoozeCount) {
+            editor.putInt(PREF_SNOOZE_COUNT, 0);
+        }
+
+        if (!editor.commit()) {
+            call.reject("Could not save refreshed repayment data.");
+            return;
+        }
+
+        LoanWidget.updateWidget(context);
+
+        if (paymentDue) {
+            reconcileFloatingReminder(context, false);
+        } else {
+            FloatingReminderService.cancelReminderRecheck(context);
+            stopFloatingReminder(context);
+        }
+
+        call.resolve(
+                new JSObject().put("success", true)
+        );
+    }
+
+    @PluginMethod
     public void clearData(PluginCall call) {
 
         Context context = getContext();
@@ -497,8 +718,8 @@ public class LoanWidgetPlugin extends Plugin {
                 Context.MODE_PRIVATE
         );
 
-        // Keep the global appearance configuration when a customer
-        // logs out or loan data is cleared.
+        // Keep global appearance settings and the per-installation
+        // reminder device ID when customer data is cleared.
 
         SharedPreferences.Editor editor = prefs.edit();
 

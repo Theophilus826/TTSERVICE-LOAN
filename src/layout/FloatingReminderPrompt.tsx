@@ -437,7 +437,7 @@ export default function FloatingReminderPrompt() {
       number: 1,
       title: "Enable payment reminders",
       description:
-        "Allow MenuMoney to send payment notifications and add payment dates to your phone calendar.",
+        "Allow MenuMoney to refresh this device's repayment schedule after logout, send payment notifications, and add payment dates to your calendar. You can turn this off at any time.",
       icon: "🔔",
       active: step === "consent",
       completed:

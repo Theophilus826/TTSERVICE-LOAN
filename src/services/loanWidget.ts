@@ -1,5 +1,6 @@
 
 import { Capacitor, registerPlugin } from "@capacitor/core";
+import { SecureStorage } from "@aparajita/capacitor-secure-storage";
 import API from "./Api";
 import authApi from "./AuthService";
 import repaymentApi, {
@@ -29,6 +30,11 @@ const DEFAULT_REMINDER_APPEARANCE: FloatingReminderAppearance = {
   reminderPositionY: 100,
 };
 
+const REMINDER_CREDENTIAL_KEY_PREFIX =
+  "loan_widget_reminder_credential_";
+
+const credentialProvisioning = new Map<string, Promise<void>>();
+
 interface LoanWidgetPlugin {
   updateData(options: {
     userId: string;
@@ -54,6 +60,22 @@ interface LoanWidgetPlugin {
   }): Promise<{ success: boolean }>;
 
   clearData(): Promise<{ success: boolean }>;
+
+  getReminderDeviceId(): Promise<{ deviceId: string }>;
+
+  consumeRepaymentRefreshRequest(): Promise<{
+    pending: boolean;
+    userId: string;
+  }>;
+
+  updateRepaymentData(options: {
+    amount: string;
+    dueDate: string;
+    paymentDue: boolean;
+    unpaidInstallmentIds: string[];
+    nextInstallmentId: string;
+    nextInstallmentDueAt: number;
+  }): Promise<{ success: boolean }>;
 
   checkOverlayPermission(): Promise<{ granted: boolean }>;
 
@@ -122,6 +144,44 @@ const NativeLoanCalendar =
 
 const isNative = (): boolean =>
   Capacitor.isNativePlatform();
+
+const provisionReminderCredential = (
+  userId: string,
+  deviceId: string,
+): Promise<void> => {
+  const inFlight = credentialProvisioning.get(userId);
+
+  if (inFlight) return inFlight;
+
+  const credentialKey =
+    `${REMINDER_CREDENTIAL_KEY_PREFIX}${userId}`;
+
+  const task = (async (): Promise<void> => {
+    const response = await API.post<{
+      success: boolean;
+      data?: { token?: string };
+      message?: string;
+    }>("/repayments/reminder-refresh/credential", { deviceId });
+
+    const token = response.data?.data?.token;
+
+    if (!response.data?.success || !token) {
+      throw new Error(
+        response.data?.message ||
+          "Could not authorize repayment refresh on this device.",
+      );
+    }
+
+    await SecureStorage.set(credentialKey, token);
+  })();
+
+  const promise = task.finally(() => {
+    credentialProvisioning.delete(userId);
+  });
+
+  credentialProvisioning.set(userId, promise);
+  return promise;
+};
 
 const getNativeDueDateTime = (
   value?: string,
@@ -406,10 +466,9 @@ export async function syncLoanWidget(): Promise<void> {
 
   if (!currentUser?._id) {
     console.log(
-      "[LoanWidget] No authenticated user. Clearing widget data."
+      "[LoanWidget] No authenticated user. Keeping device repayment access and cached data."
     );
 
-    await NativeLoanWidget.clearData();
     return;
   }
 
@@ -582,6 +641,20 @@ export async function syncLoanWidget(): Promise<void> {
       reminderPositionY: appearance.reminderPositionY,
     });
 
+    const consent =
+      await NativeLoanWidget.getFloatingReminderConsentStatus({
+        userId: currentUser._id,
+      });
+
+    if (consent.enabled) {
+      const { deviceId } =
+        await NativeLoanWidget.getReminderDeviceId();
+      await provisionReminderCredential(
+        currentUser._id,
+        deviceId,
+      );
+    }
+
     const calendarResult = await NativeLoanCalendar.syncLoan({
       dueDate: nativeDueDateTime?.dueDate ?? "",
       dueTime: nativeDueDateTime?.dueTime ?? "09:00",
@@ -619,6 +692,102 @@ export async function syncLoanWidget(): Promise<void> {
 
     throw error;
   }
+}
+
+/**
+ * Refresh repayment data requested from the floating reminder.
+ * The scoped device credential remains available after logout.
+ */
+export async function refreshLoanWidgetFromReminder(): Promise<boolean> {
+  if (!isNative()) return false;
+
+  const request =
+    await NativeLoanWidget.consumeRepaymentRefreshRequest();
+
+  if (!request.pending) return false;
+
+  if (!request.userId) {
+    throw new Error("No saved repayment account is available to refresh.");
+  }
+
+  const credential = await SecureStorage.get(
+    `${REMINDER_CREDENTIAL_KEY_PREFIX}${request.userId}`,
+  );
+
+  if (typeof credential !== "string" || !credential) {
+    throw new Error(
+      "This device is not authorized to refresh repayment data. Sign in and enable payment reminders again.",
+    );
+  }
+
+  const response = await API.get<{
+    success: boolean;
+    userId?: string;
+    data?: RepaymentSchedule[];
+    message?: string;
+  }>("/repayments/reminder-refresh", {
+    headers: {
+      Authorization: `Bearer ${credential}`,
+    },
+    skipAuth: true,
+  });
+
+  if (
+    !response.data?.success ||
+    response.data.userId !== request.userId ||
+    !Array.isArray(response.data.data)
+  ) {
+    throw new Error(
+      response.data?.message || "The repayment refresh response was invalid.",
+    );
+  }
+
+  const schedules = response.data.data;
+  const unpaidInstallmentIds = getUnpaidInstallmentIds(schedules);
+  const next = getNextInstallment(schedules);
+
+  let amount = "No payment due";
+  let dueDate = "—";
+  let nextInstallmentDueAt = 0;
+
+  if (next) {
+    if (!next.id || !next.date) {
+      throw new Error(
+        "The next repayment is missing its installment ID or due date.",
+      );
+    }
+
+    amount = formatMoney(
+      next.amount,
+      next.schedule.currency || "NGN",
+    );
+
+    const parsedDate = new Date(next.date);
+
+    if (Number.isNaN(parsedDate.getTime())) {
+      throw new Error(
+        "The next repayment has an invalid due date.",
+      );
+    }
+
+    nextInstallmentDueAt = parsedDate.getTime();
+    dueDate = new Intl.DateTimeFormat("en-NG", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    }).format(parsedDate);
+  }
+
+  await NativeLoanWidget.updateRepaymentData({
+    amount,
+    dueDate,
+    paymentDue: Boolean(next),
+    unpaidInstallmentIds,
+    nextInstallmentId: next?.id ?? "",
+    nextInstallmentDueAt,
+  });
+
+  return true;
 }
 
 export async function requestLoanCalendarPermission(): Promise<{
@@ -673,13 +842,67 @@ export async function setFloatingReminderConsent(
 ): Promise<void> {
   if (!isNative() || !userId) return;
 
+  if (authApi.getUser()?._id !== userId) {
+    throw new Error(
+      "Sign in to the repayment account before changing reminder access.",
+    );
+  }
+
+  const { deviceId } = await NativeLoanWidget.getReminderDeviceId();
+  const credentialKey =
+    `${REMINDER_CREDENTIAL_KEY_PREFIX}${userId}`;
+
+  if (enabled) {
+    try {
+      await provisionReminderCredential(userId, deviceId);
+      await NativeLoanWidget.setFloatingReminderConsent({
+        userId,
+        enabled: true,
+      });
+    } catch (error) {
+      try {
+        await API.delete(
+          "/repayments/reminder-refresh/credential",
+          { data: { deviceId } },
+        );
+      } catch (revokeError) {
+        console.error(
+          "[LoanWidget] Could not revoke an incomplete reminder credential:",
+          revokeError,
+        );
+      }
+
+      try {
+        await SecureStorage.remove(credentialKey);
+      } catch (storageError) {
+        console.error(
+          "[LoanWidget] Could not remove an incomplete reminder credential:",
+          storageError,
+        );
+      }
+
+      throw error;
+    }
+
+    return;
+  }
+
   await NativeLoanWidget.setFloatingReminderConsent({
     userId,
-    enabled,
+    enabled: false,
   });
 
-  if (!enabled) {
-    await NativeLoanWidget.stopFloatingReminder();
+  await NativeLoanWidget.stopFloatingReminder();
+
+  const token = await SecureStorage.get(credentialKey);
+
+  if (typeof token === "string" && token) {
+    await API.delete(
+      "/repayments/reminder-refresh/credential",
+      { data: { deviceId } },
+    );
+
+    await SecureStorage.remove(credentialKey);
   }
 }
 

@@ -32,6 +32,27 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+
+        if (intent != null
+                && intent.getBooleanExtra(
+                        LoanWidgetPlugin.ACTION_REFRESH_REPAYMENT,
+                        false
+                )
+                && getBridge() != null
+                && getBridge().getWebView() != null) {
+            getBridge().getWebView().post(() ->
+                    getBridge().getWebView().evaluateJavascript(
+                            "window.dispatchEvent(new Event('loanReminderRefresh'))",
+                            null
+                    )
+            );
+        }
+    }
+
     // =====================================================
     // OVERLAY PERMISSION PLUGIN
     // =====================================================

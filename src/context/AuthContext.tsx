@@ -7,6 +7,9 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { App } from "@capacitor/app";
+import { Capacitor } from "@capacitor/core";
+import { toast } from "sonner";
 
 import authApi, {
   type AuthUser,
@@ -15,7 +18,10 @@ import authApi, {
   type UserRole,
 } from "../services/AuthService";
 
-import { syncLoanWidget } from "../services/loanWidget";
+import {
+  refreshLoanWidgetFromReminder,
+  syncLoanWidget,
+} from "../services/loanWidget";
 
 import biometricAuth from "../services/biometricAuth";
 
@@ -261,6 +267,85 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       document.removeEventListener("visibilitychange", syncWidget);
     };
   }, [user, initializing]);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let disposed = false;
+    let refreshing = false;
+    let appStateListener:
+      | { remove: () => Promise<void> }
+      | undefined;
+
+    const refreshIfRequested = async (): Promise<void> => {
+      if (refreshing) return;
+
+      refreshing = true;
+
+      try {
+        const refreshed =
+          await refreshLoanWidgetFromReminder();
+
+        if (refreshed) {
+          toast.success("Repayment reminder refreshed.");
+        }
+      } catch (error) {
+        console.error(
+          "[LoanWidget] Repayment refresh failed:",
+          error,
+        );
+
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Repayment refresh failed. Please try again.",
+        );
+      } finally {
+        refreshing = false;
+      }
+    };
+
+    const handleRefreshEvent = (): void => {
+      void refreshIfRequested();
+    };
+
+    window.addEventListener(
+      "loanReminderRefresh",
+      handleRefreshEvent,
+    );
+
+    void App.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) {
+        void refreshIfRequested();
+      }
+    })
+      .then((listener) => {
+        if (disposed) {
+          void listener.remove();
+        } else {
+          appStateListener = listener;
+        }
+      })
+      .catch((error: unknown) => {
+        console.error(
+          "[LoanWidget] Could not listen for repayment refresh requests:",
+          error,
+        );
+      });
+
+    void refreshIfRequested();
+
+    return () => {
+      disposed = true;
+      window.removeEventListener(
+        "loanReminderRefresh",
+        handleRefreshEvent,
+      );
+      if (appStateListener) {
+        void appStateListener.remove();
+      }
+    };
+  }, []);
 
   /* =======================================================
      NORMAL PIN LOGIN

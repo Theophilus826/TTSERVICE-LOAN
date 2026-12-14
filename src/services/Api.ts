@@ -6,6 +6,16 @@ import axios, {
   InternalAxiosRequestConfig,
 } from "axios";
 
+declare module "axios" {
+  interface AxiosRequestConfig<D = any> {
+    skipAuth?: boolean;
+  }
+
+  interface InternalAxiosRequestConfig<D = any> {
+    skipAuth?: boolean;
+  }
+}
+
 /* =========================================================
    ENVIRONMENT
 ========================================================= */
@@ -165,6 +175,10 @@ const refreshAccessToken = async (): Promise<string> => {
 
 API.interceptors.request.use(
   (config: InternalAxiosRequestConfig) => {
+    if (config.skipAuth) {
+      return config;
+    }
+
     const token =
       typeof window !== "undefined"
         ? localStorage.getItem(TOKEN_KEY)
@@ -251,6 +265,10 @@ API.interceptors.response.use(
       } catch (fallbackError) {
         return Promise.reject(fallbackError);
       }
+    }
+
+    if (original.skipAuth) {
+      return Promise.reject(error);
     }
 
     /* -----------------------------------------------------
